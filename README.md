@@ -57,9 +57,10 @@ Then on that handset: WhatsApp > Settings > Linked devices > Link a device >
 Link with phone number, and type the code within 60 seconds.
 
 Pairing logs one line per step so a failure says where it stopped:
-`pair_start`, `pair_socket_open`, `pair_code_requested`, or `pair_failed` with
-`reason` = `request_rejected` (WhatsApp refused the number), `connect_failed`
-or `timeout`. A sender with no session re-arms on a pair request; it never
+`pair_start`, `pair_socket_open` (the handshake finished), `pair_code_requested`,
+or `pair_failed` with `reason` carrying WhatsApp's own error text, `connect_failed`
+or `timeout`. The code is only requested after the handshake: asking earlier fails
+with "Connection Closed". The number is sent as digits, no leading `+`. A sender with no session re-arms on a pair request; it never
 answers `sender_stopped` from a fresh slot. The session is
 written to STATE_DIR and survives restarts. Set `PAIR_PHONE_SAUDI` /
 `PAIR_PHONE_POLISH` to prefill the number in the log line.

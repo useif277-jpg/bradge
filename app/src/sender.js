@@ -25,11 +25,13 @@ export function startSender({ label, auth, pair = false, log, ackMs = 3000, sock
     timer = setTimeout(() => connect(), ms);
   }
 
+  const isRegistered = () => auth.state.creds?.registered === true;
+
   function connect({ phone = null } = {}) {
     if (stopped) return;
     if (phone) pairPhone = phone;
     // Nothing to run and nothing to pair: wait for a pair request.
-    if (!pairPhone && !pair && !auth.state.creds?.me) {
+    if (!pairPhone && !pair && !isRegistered()) {
       log('pairing_required', { sender: label });
       return;
     }
@@ -57,21 +59,26 @@ export function startSender({ label, auth, pair = false, log, ackMs = 3000, sock
     }
     sock = current;
 
-    // Pairing by phone number: WhatsApp shows an 8-character code the person
-    // types on the handset, so no QR image and no terminal is needed.
-    if (pairPhone && !auth.state.creds?.me) {
-      log('pair_socket_open', { sender: label });
+    // Pairing by phone number. The code can only be requested once the noise
+    // handshake is done and the server is offering a link, which is what the
+    // qr event signals - calling it earlier fails with "Connection Closed".
+    let codeRequested = false;
+    const requestCode = () => {
+      if (codeRequested) return;
+      codeRequested = true;
       const pending = pairing;
-      current.requestPairingCode(pairPhone).then((code) => {
+      log('pair_socket_open', { sender: label });
+      current.requestPairingCode(String(pairPhone).replace(/\D/g, '')).then((code) => {
         if (pairing === pending) pairing = null;
         log('pair_code_requested', { sender: label });
         pending?.resolve(code);
-      }).catch(() => {
+      }).catch((error) => {
         if (pairing === pending) pairing = null;
-        log('pair_failed', { sender: label, reason: 'request_rejected' });
+        const reason = String(error?.message ?? error).slice(0, 80);
+        log('pair_failed', { sender: label, reason });
         pending?.reject(new Error('pairing_code_failed'));
       });
-    }
+    };
 
     current.ev.on('creds.update', () => {
       if (sock !== current || stopped) return;
@@ -90,14 +97,15 @@ export function startSender({ label, auth, pair = false, log, ackMs = 3000, sock
     current.ev.on('connection.update', ({ connection, qr, lastDisconnect }) => {
       if (sock !== current || stopped) return;
       if (qr) {
-        // While a pairing code is in flight the QR is expected and harmless.
-        if (pairPhone) return;
+        // The handshake is done: this is the moment to ask for a pairing code.
+        if (pairPhone) { requestCode(); return; }
         if (!pair) { log('pairing_required', { sender: label }); stop(); return; }
         console.log(`[${label}] scan in WhatsApp > Settings > Linked devices > Link a device:`);
         qrcode.generate(qr, { small: true });
       }
       if (connection === 'open') {
         connected = true;
+        codeRequested = true;
         retries = 0;
         pairPhone = null;
         log('whatsapp_connected', { sender: label });
