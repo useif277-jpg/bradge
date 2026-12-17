@@ -84,3 +84,26 @@ test('no sender connected is 503, bad input is 400', async () => {
   assert.equal((await post(b.base, { to: '+201012345678', code: '11', text: 'x' }, h)).status, 400);
   await b.close();
 });
+
+test('state dir: widens nothing, warns instead of refusing on a root-owned volume', async () => {
+  const { prepareStateDir } = await import('../src/state.js');
+  const logs = [];
+  const log = (outcome, extra) => logs.push({ outcome, ...extra });
+  // A Railway-style volume: exists, mode 0755, chmod succeeds (container is root).
+  const dir = mkdtempSync(join(tmpdir(), 'vol-'));
+  const { chmodSync } = await import('node:fs');
+  chmodSync(dir, 0o755);
+  prepareStateDir(dir, log);
+  assert.equal(logs.length, 0);
+  assert.equal((await import('node:fs')).statSync(dir).mode & 0o777, 0o700);
+  rmSync(dir, { recursive: true, force: true });
+
+  // chmod refused (non-root, foreign mount): warn, do not throw.
+  const logs2 = [];
+  prepareStateDir('/tmp', (o, e) => logs2.push({ o, ...e }), {
+    mkdir: () => {},
+    stat: () => ({ mode: 0o40755 }),
+    chmod: () => { throw new Error('EPERM'); },
+  });
+  assert.deepEqual(logs2.map((l) => l.o), ['state_dir_chmod_failed', 'state_dir_not_private']);
+});

@@ -37,8 +37,8 @@ else non-2xx to `bridge_unavailable`.
 | `OTP_MODE` | no | `live` sends to any number; anything else (`test`) only sends to `TEST_PHONES` |
 | `OTP_RUNTIME_MODE` | no | `pilot` uses the Saudi number only; `live` adds the Polish standby |
 | `TEST_PHONES` | no | comma-separated E.164 numbers allowed in test mode |
-| `OTP_SHARED_SECRET` | yes | 64 hex chars; must equal the function's `WHATSAPP_BRIDGE_SECRET` |
-| `OTP_SIGNING_KEY`, `OTP_STATE_KEY` | no | accepted for compatibility with the old laptop build; validated if present |
+| `OTP_SHARED_SECRET` | yes | opaque string, any length; must equal the function's `WHATSAPP_BRIDGE_SECRET` byte for byte |
+| `OTP_SIGNING_KEY`, `OTP_STATE_KEY` | no | accepted for compatibility with the old laptop build; unused here, minimum 32 chars if set |
 | `SESSION_FILE_PRIMARY` | no | default `whatsapp.sqlite` |
 | `SESSION_FILE_STANDBY` | no | default `whatsapp-polish.sqlite` |
 | `PAIR` | no | `1` allows pairing a new number (prints a QR in the log) |
