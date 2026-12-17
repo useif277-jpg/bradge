@@ -43,6 +43,21 @@ else non-2xx to `bridge_unavailable`.
 | `SESSION_FILE_STANDBY` | no | default `whatsapp-polish.sqlite` |
 | `PAIR` | no | `1` allows pairing a new number (prints a QR in the log) |
 
+## Pairing a number (no files needed)
+
+`POST /pair` with the shared secret and `{"slot":"saudi"|"polish","phone":"+966..."}`
+returns an 8-character pairing code from WhatsApp. A browser page does the same
+with a short token that the service prints once per boot:
+
+```
+GET /pair?token=<pair_token from the log>&slot=saudi&phone=%2B966570785872
+```
+
+Then on that handset: WhatsApp > Settings > Linked devices > Link a device >
+Link with phone number, and type the code within 60 seconds. The session is
+written to STATE_DIR and survives restarts. Set `PAIR_PHONE_SAUDI` /
+`PAIR_PHONE_POLISH` to prefill the number in the log line.
+
 ## Session files
 
 One SQLite file per number, schema `wa(kind,id,data)`, written by

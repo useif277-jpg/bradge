@@ -107,3 +107,46 @@ test('state dir: widens nothing, warns instead of refusing on a root-owned volum
   });
   assert.deepEqual(logs2.map((l) => l.o), ['state_dir_chmod_failed', 'state_dir_not_private']);
 });
+
+test('pair: secret required, code returned, bad input refused', async () => {
+  const paired = [];
+  const b = await start({ ...ok, pair: async (slot, phone) => { paired.push([slot, phone]); return 'ABCD-1234'; } });
+  const url = `${b.base}/pair`;
+  const post2 = (body, headers = {}) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  assert.equal((await post2({ slot: 'saudi', phone: '+966570785872' })).status, 401);
+  const res = await post2({ slot: 'saudi', phone: '+966570785872' }, { 'x-bridge-secret': SECRET });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.code, 'ABCD-1234');
+  assert.equal(body.slot, 'saudi');
+  assert.deepEqual(paired, [['saudi', '+966570785872']]);
+  assert.equal((await post2({ slot: 'nope', phone: '+966570785872' }, { 'x-bridge-secret': SECRET })).status, 400);
+  assert.equal((await post2({ slot: 'polish', phone: 'not-a-phone' }, { 'x-bridge-secret': SECRET })).status, 400);
+  await b.close();
+
+  const c = await start({ ...ok, pair: async () => { throw new Error('already_paired'); } });
+  const res2 = await fetch(`${c.base}/pair`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-bridge-secret': SECRET }, body: JSON.stringify({ slot: 'saudi', phone: '+966570785872' }) });
+  assert.equal(res2.status, 409);
+  await c.close();
+});
+
+test('pair page: token guards it, code rendered, missing phone refused', async () => {
+  const { createApi } = await import('../src/api.js');
+  const { openStore } = await import('../src/store.js');
+  const dir = mkdtempSync(join(tmpdir(), 'pair-'));
+  const store = openStore(join(dir, 'o.sqlite'));
+  const service = { ...ok, pair: async () => 'WXYZ-9876' };
+  const { server } = createApi({ service, store, config: { secret: SECRET, pairToken: 'deadbeef', pairPhones: { saudi: '' } }, log: () => {} });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await fetch(`${base}/pair?slot=saudi&phone=%2B966570785872`)).status, 401);
+  assert.equal((await fetch(`${base}/pair?token=wrong&slot=saudi&phone=%2B966570785872`)).status, 401);
+  const res = await fetch(`${base}/pair?token=deadbeef&slot=saudi&phone=%2B966570785872`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /WXYZ 9876/);
+  assert.equal((await fetch(`${base}/pair?token=deadbeef&slot=saudi`)).status, 400);
+  await new Promise((r) => server.close(r));
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});

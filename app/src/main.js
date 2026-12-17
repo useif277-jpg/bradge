@@ -1,6 +1,7 @@
 // Hatly OTP bridge - server build.
 // Same HTTP contract as the laptop bridge; no ngrok, no Windows launcher.
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { openAuth } from './auth.js';
 import { prepareStateDir } from './state.js';
 import { startSender } from './sender.js';
@@ -50,6 +51,11 @@ function main() {
       return { ok, detail: { saudi, polish, mode, runtime } };
     },
     available() { return this.health().ok; },
+    async pair(slot, phone) {
+      const sender = slot === 'polish' ? standby : primary;
+      const code = await sender.beginPairing(phone);
+      return code;
+    },
     async send(to, text) {
       if (mode === 'test' && !testPhones.has(to)) {
         const error = new Error('not_allowed');
@@ -75,12 +81,20 @@ function main() {
     },
   };
 
-  const { server, close } = createApi({ service, store, config: { secret }, log });
+  // A short token printed once per boot lets a browser open the pairing page
+  // without anyone typing the shared secret into a phone.
+  const pairToken = randomBytes(4).toString('hex');
+  const pairPhones = { saudi: env.PAIR_PHONE_SAUDI || '', polish: env.PAIR_PHONE_POLISH || '' };
+  const { server, close } = createApi({ service, store, config: { secret, pairToken, pairPhones }, log });
   const maintenance = setInterval(() => { try { store.cleanup(Date.now()); } catch { log('store_cleanup_failed'); } }, 60_000);
   maintenance.unref();
 
   server.on('error', (error) => { log('http_server_failed', { reason: String(error?.message ?? error).slice(0, 80) }); process.exit(1); });
-  server.listen(port, host, () => log('http_listening', { port, host, mode, runtime }));
+  server.listen(port, host, () => {
+    log('http_listening', { port, host, mode, runtime });
+    const page = '/pair?token=' + pairToken + '&slot=saudi' + (pairPhones.saudi ? '&phone=' + encodeURIComponent(pairPhones.saudi) : '');
+    log('pair_token', { token: pairToken, page });
+  });
 
   let stopping = false;
   const stop = async () => {
