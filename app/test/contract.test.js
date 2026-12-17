@@ -1,0 +1,86 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApi } from '../src/api.js';
+import { openStore } from '../src/store.js';
+
+const SECRET = 'a'.repeat(64);
+
+function start(service) {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-'));
+  const store = openStore(join(dir, 'otp.sqlite'));
+  const { server } = createApi({ service, store, config: { secret: SECRET }, log: () => {} });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    resolve({ base, close: () => new Promise((r) => server.close(r)).then(() => { store.close(); rmSync(dir, { recursive: true, force: true }); }) });
+  }));
+}
+
+const ok = { health: () => ({ ok: true, detail: { saudi: true } }), available: () => true, send: async () => ({ id: 'MSG1', acked: true, sender: 'saudi' }) };
+const post = (base, body, headers = {}) => fetch(`${base}/send`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+test('health up and down', async () => {
+  const up = await start(ok);
+  let res = await fetch(`${up.base}/health`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, bridge: 'up', detail: { saudi: true } });
+  await up.close();
+
+  const down = await start({ ...ok, health: () => ({ ok: false, detail: { saudi: false } }), available: () => false });
+  res = await fetch(`${down.base}/health`);
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).bridge, 'down');
+  await down.close();
+});
+
+test('send requires the secret, then sends once', async () => {
+  const b = await start(ok);
+  const body = { to: '+201012345678', code: '123456', text: 'code 123456' };
+  assert.equal((await post(b.base, body)).status, 401);
+  const res = await post(b.base, body, { 'x-bridge-secret': SECRET });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).message_id, 'MSG1');
+  await b.close();
+});
+
+test('bearer header works and extra headers are tolerated', async () => {
+  const b = await start(ok);
+  const res = await post(b.base, { to: '+201012345678', code: '123456', text: 'x' }, {
+    authorization: `Bearer ${SECRET}`, apikey: 'anon-key', 'x-extra': '1',
+  });
+  assert.equal(res.status, 200);
+  await b.close();
+});
+
+test('duplicate code is not sent twice, second number is spaced', async () => {
+  const b = await start(ok);
+  const h = { 'x-bridge-secret': SECRET };
+  const first = await post(b.base, { to: '+201012345678', code: '123456', text: 'x' }, h);
+  assert.equal(first.status, 200);
+  const dup = await post(b.base, { to: '+201012345678', code: '123456', text: 'x' }, h);
+  assert.equal(dup.status, 200);
+  assert.equal((await dup.json()).duplicate, true);
+  const other = await post(b.base, { to: '+201099999999', code: '654321', text: 'x' }, h);
+  assert.equal(other.status, 429);
+  assert.equal((await other.json()).error, 'rate_limited');
+  await b.close();
+});
+
+test('unacked send reports still_sending with 504', async () => {
+  const b = await start({ ...ok, send: async () => ({ id: 'MSG2', acked: false, sender: 'saudi' }) });
+  const res = await post(b.base, { to: '+201012345678', code: '111111', text: 'x' }, { 'x-bridge-secret': SECRET });
+  assert.equal(res.status, 504);
+  assert.equal((await res.json()).error, 'still_sending');
+  await b.close();
+});
+
+test('no sender connected is 503, bad input is 400', async () => {
+  const b = await start({ ...ok, available: () => false, send: async () => { throw new Error('not_connected'); } });
+  const h = { 'x-bridge-secret': SECRET };
+  assert.equal((await post(b.base, { to: '+201012345678', code: '111111', text: 'x' }, h)).status, 503);
+  assert.equal((await post(b.base, { to: 'nope', code: '111111', text: 'x' }, h)).status, 400);
+  assert.equal((await post(b.base, { to: '+201012345678', code: '11', text: 'x' }, h)).status, 400);
+  await b.close();
+});
