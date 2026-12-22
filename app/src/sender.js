@@ -97,7 +97,7 @@ export function startSender({ label, auth, pair = false, log, ackMs = 3000, onIn
     // Inbound messages: the only thing this bridge reads. Used by
     // "تحقق بواتساب" — the sender's number in the payload is what verifies the
     // account, so the text and the remote JID are handed over untouched.
-    current.ev.on('messages.upsert', (payload) => {
+    current.ev.on('messages.upsert', async (payload) => {
       const jidSuffix = (jid) => {
         if (typeof jid !== 'string') return '';
         const at = jid.lastIndexOf('@');
@@ -120,9 +120,21 @@ export function startSender({ label, auth, pair = false, log, ackMs = 3000, onIn
 
         // Baileys may address a message by LID and put its phone JID in remoteJidAlt.
         // A PN message can have a LID alternate, so only use the alternate when it is PN.
-        const phoneJid = remoteAlt.endsWith('@s.whatsapp.net')
+        let phoneJid = remoteAlt.endsWith('@s.whatsapp.net')
           ? remoteAlt
           : remote.endsWith('@s.whatsapp.net') ? remote : '';
+        if (!phoneJid && remote.endsWith('@lid')) {
+          let mappedPN;
+          try {
+            mappedPN = await current.signalRepository?.lidMapping?.getPNForLID?.(remote);
+          } catch {
+            skip('lid_mapping_lookup_failed');
+            continue;
+          }
+          if (!mappedPN) { skip('lid_mapping_missing'); continue; }
+          if (!mappedPN.endsWith('@s.whatsapp.net')) { skip('lid_mapping_invalid'); continue; }
+          phoneJid = mappedPN;
+        }
         if (!phoneJid) { skip('missing_phone_jid'); continue; }
 
         try {
