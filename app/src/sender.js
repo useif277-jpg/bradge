@@ -98,19 +98,43 @@ export function startSender({ label, auth, pair = false, log, ackMs = 3000, onIn
     // "تحقق بواتساب" — the sender's number in the payload is what verifies the
     // account, so the text and the remote JID are handed over untouched.
     current.ev.on('messages.upsert', (payload) => {
-      if (sock !== current || stopped) return;
-      if (payload?.type !== 'notify') return;
-      for (const m of payload.messages ?? []) {
+      const jidSuffix = (jid) => {
+        if (typeof jid !== 'string') return '';
+        const at = jid.lastIndexOf('@');
+        return at < 0 ? '' : jid.slice(at);
+      };
+      for (const m of payload?.messages ?? []) {
+        const remote = typeof m?.key?.remoteJid === 'string' ? m.key.remoteJid : '';
+        const remoteAlt = typeof m?.key?.remoteJidAlt === 'string' ? m.key.remoteJidAlt : '';
+        const suffix = jidSuffix(remote);
+        const altSuffix = jidSuffix(remoteAlt);
+        const skip = (reason) => log('inbound_skip', { reason, jid_suffix: suffix, alt_suffix: altSuffix });
+
+        if (sock !== current || stopped) { skip('stale_socket'); continue; }
+        if (payload?.type !== 'notify') { skip('not_notify'); continue; }
+        if (m?.key?.fromMe) { skip('from_me'); continue; }
+        if (!remote.endsWith('@s.whatsapp.net') && !remote.endsWith('@lid')) {
+          skip('unsupported_jid');
+          continue;
+        }
+
+        // Baileys may address a message by LID and put its phone JID in remoteJidAlt.
+        // A PN message can have a LID alternate, so only use the alternate when it is PN.
+        const phoneJid = remoteAlt.endsWith('@s.whatsapp.net')
+          ? remoteAlt
+          : remote.endsWith('@s.whatsapp.net') ? remote : '';
+        if (!phoneJid) { skip('missing_phone_jid'); continue; }
+
         try {
-          const remote = m?.key?.remoteJid ?? '';
-          if (m?.key?.fromMe) continue;
-          if (!remote.endsWith('@s.whatsapp.net')) continue;
           const msg = m?.message ?? {};
           const text = msg.conversation ?? msg.extendedTextMessage?.text ?? msg.buttonsResponseMessage?.selectedButtonId ?? '';
-          if (!text) continue;
-          const from = remote.split('@')[0].split(':')[0];
-          Promise.resolve(onInbound?.({ from, text, id: m.key.id, sender: label })).catch(() => {});
-        } catch { /* one bad message must not stop the socket */ }
+          if (!text) { skip('no_text'); continue; }
+          const from = phoneJid.split('@')[0].split(':')[0];
+          Promise.resolve(onInbound?.({ from, text, id: m.key.id, sender: label }))
+            .catch(() => skip('handler_rejected'));
+        } catch {
+          skip('parse_error'); // Never include message text or full JIDs in logs.
+        }
       }
     });
 
