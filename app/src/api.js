@@ -91,6 +91,31 @@ export function createApi({ service, store, config, log, clock = Date.now }) {
       }
     }
 
+    // Inbound check for "تحقق بواتساب": did this number send anything to the
+    // linked WhatsApp after `since`? The bridge only reports what WhatsApp
+    // delivered; it holds no Supabase credentials and writes nothing.
+    if (req.method === 'GET' && path === '/inbound') {
+      const suppliedInbound = req.headers['x-bridge-secret']
+        ?? (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+          ? req.headers.authorization.slice(7) : '');
+      if (typeof suppliedInbound !== 'string' || !equalSecret(sha(suppliedInbound), secretHash)) {
+        log('unauthorized');
+        return reply(401, { ok: false, error: 'unauthorized' });
+      }
+      const url = new URL(req.url, 'http://local');
+      const phone = (url.searchParams.get('phone') ?? '').trim();
+      const sinceRaw = Number(url.searchParams.get('since') ?? '0');
+      if (!PHONE.test(phone)) return reply(400, { ok: false, error: 'invalid_input' });
+      const since = Number.isFinite(sinceRaw) ? sinceRaw : 0;
+      const hits = service.inbound(phone, since);
+      return reply(200, {
+        ok: true,
+        count: hits.length,
+        last_at: hits[0]?.at ?? null,
+        from: hits[0]?.from ?? null,
+      });
+    }
+
     if (req.method !== 'POST' || path !== '/send') return reply(404, { ok: false, error: 'not_found' });
 
     const supplied = req.headers['x-bridge-secret']

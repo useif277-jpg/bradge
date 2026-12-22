@@ -14,7 +14,7 @@ const TERMINAL = new Set([
   DisconnectReason.multideviceMismatch,
 ]);
 
-export function startSender({ label, auth, pair = false, log, ackMs = 3000, socketFactory = makeWASocketDefault }) {
+export function startSender({ label, auth, pair = false, log, ackMs = 3000, onInbound = null, socketFactory = makeWASocketDefault }) {
   let sock, timer, connected = false, stopped = false, retries = 0, pairPhone = null;
   const acks = new Map(); // message id -> resolve()
   let pairing = null; // pending pairing: { resolve, reject }
@@ -91,6 +91,26 @@ export function startSender({ label, auth, pair = false, log, ackMs = 3000, sock
         const status = u?.update?.status;
         if (!id || status == null) continue;
         if (status >= 2 && acks.has(id)) { acks.get(id)(); acks.delete(id); }
+      }
+    });
+
+    // Inbound messages: the only thing this bridge reads. Used by
+    // "تحقق بواتساب" — the sender's number in the payload is what verifies the
+    // account, so the text and the remote JID are handed over untouched.
+    current.ev.on('messages.upsert', (payload) => {
+      if (sock !== current || stopped) return;
+      if (payload?.type !== 'notify') return;
+      for (const m of payload.messages ?? []) {
+        try {
+          const remote = m?.key?.remoteJid ?? '';
+          if (m?.key?.fromMe) continue;
+          if (!remote.endsWith('@s.whatsapp.net')) continue;
+          const msg = m?.message ?? {};
+          const text = msg.conversation ?? msg.extendedTextMessage?.text ?? msg.buttonsResponseMessage?.selectedButtonId ?? '';
+          if (!text) continue;
+          const from = remote.split('@')[0].split(':')[0];
+          Promise.resolve(onInbound?.({ from, text, id: m.key.id, sender: label })).catch(() => {});
+        } catch { /* one bad message must not stop the socket */ }
       }
     });
 

@@ -40,8 +40,21 @@ function main() {
   const authStandby = openAuth(standbyFile);
   const store = openStore(join(dir, 'otp.sqlite'));
 
-  const primary = startSender({ label: 'saudi', auth: authPrimary, pair, log });
-  const standby = startSender({ label: 'polish', auth: authStandby, pair, log });
+  // --- inbound verification -------------------------------------------------
+  // "تحقق بواتساب": a person sends a message containing their attempt token to
+  // the linked number. This bridge only remembers that the message arrived and
+  // from which number; it holds no Supabase credentials and writes nothing.
+  // Supabase asks (GET /inbound) when the app polls, and decides.
+  const inbound = [];
+  const INBOUND_MAX = 200;
+  function onInbound({ from, text, sender }) {
+    inbound.push({ from, text: String(text || '').slice(0, 200), at: Date.now(), sender });
+    while (inbound.length > INBOUND_MAX) inbound.shift();
+    log('inbound_seen', { sender });
+  }
+
+  const primary = startSender({ label: 'saudi', auth: authPrimary, pair, log, onInbound });
+  const standby = startSender({ label: 'polish', auth: authStandby, pair, log, onInbound });
 
   const usable = (s) => s.isConnected() && !s.isStopped();
   const service = {
@@ -49,6 +62,14 @@ function main() {
       const saudi = usable(primary), polish = usable(standby);
       const ok = saudi || (runtime !== 'pilot' && polish);
       return { ok, detail: { saudi, polish, mode, runtime } };
+    },
+    // Newest first. A number matches on its last 9 digits so a leading 0 or a
+    // country code in either direction does not lose the message.
+    inbound(phone, sinceMs) {
+      const digits = String(phone).replace(/\D/g, '').slice(-9);
+      return inbound
+        .filter((m) => m.at >= (sinceMs || 0) && String(m.from).replace(/\D/g, '').endsWith(digits))
+        .sort((a, b) => b.at - a.at);
     },
     available() { return this.health().ok; },
     async pair(slot, phone) {
